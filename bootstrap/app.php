@@ -1,5 +1,8 @@
 <?php
 
+use App\Exceptions\TenantNotResolvedException;
+use App\Http\Middleware\RoleMiddleware;
+use App\Http\Middleware\TenantMiddleware;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -13,18 +16,29 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware) {
-        // Alias de middlewares personalizados
-        $middleware->alias([
-            'tenant' => \App\Http\Middleware\TenantMiddleware::class,
+        /*
+         * ARQUITECTURA MULTITENANT
+         * TenantMiddleware va en PREPEND del grupo "api": así corre SIEMPRE antes
+         * de auth:api y del route model binding, y el TenantScope ya tiene
+         * contexto cuando Laravel carga al usuario autenticado.
+         */
+        $middleware->api(prepend: [
+            TenantMiddleware::class,
         ]);
 
-        // (Opcional) Aplicar el middleware de tenant a todas las rutas API
-        // $middleware->api(append: [
-        //     \App\Http\Middleware\TenantMiddleware::class,
-        // ]);
+        // Alias para RBAC:  ->middleware('role:admin,cocina')
+        $middleware->alias([
+            'role' => RoleMiddleware::class,
+        ]);
     })
-    ->withExceptions(function (Exceptions $exceptions): void {
+    ->withExceptions(function (Exceptions $exceptions) {
+        // Toda la API responde JSON (aunque el cliente no envíe Accept: application/json)
         $exceptions->shouldRenderJsonWhen(
-            fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
+            fn (Request $request, Throwable $e) => $request->is('api/*') || $request->expectsJson()
         );
+
+        // Consulta sin contexto de tenant => 400 en lugar de 500
+        $exceptions->render(function (TenantNotResolvedException $e, Request $request) {
+            return response()->json(['message' => $e->getMessage()], 400);
+        });
     })->create();
