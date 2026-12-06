@@ -2,40 +2,43 @@
 
 namespace App\Scopes;
 
+use App\Exceptions\TenantNotResolvedException;
+use App\Support\Tenancy;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Scope;
 
 /**
- * TenantScope
+ * TenantScope (Sprint 2: modo estricto / fail-closed)
  *
- * Global Scope que filtra automáticamente todas las consultas
- * por el tenant_id del usuario autenticado o del tenant
- * inyectado en el contenedor (app('currentTenant')).
+ * Filtra automáticamente todas las consultas por tenant_id.
  *
- * Este es el corazón del aislamiento de datos (RF-07 y RNF-02).
+ * Orden de resolución del contexto:
+ *  1. Tenant inyectado en el contenedor (Tenancy / app('currentTenant')).
+ *     Lo establece TenantMiddleware en cada petición HTTP.
+ *  2. Usuario ya cargado en el guard (hasUser, NO dispara consultas,
+ *     así evitamos recursión infinita al autenticar con JWT).
+ *
+ * Si no hay contexto se lanza TenantNotResolvedException en lugar de
+ * devolver datos de todos los tenants. Para consultas administrativas
+ * globales usa explícitamente ->withoutGlobalScopes().
  */
 class TenantScope implements Scope
 {
-    /**
-     * Aplica el scope a la consulta Eloquent.
-     */
     public function apply(Builder $builder, Model $model): void
     {
-        // Prioridad 1: Tenant inyectado manualmente (útil para jobs, comandos, tests)
-        if (app()->bound('currentTenant')) {
-            $builder->where($model->getTable() . '.tenant_id', app('currentTenant')->id);
+        if (Tenancy::has()) {
+            $builder->where($model->getTable() . '.tenant_id', Tenancy::id());
             return;
         }
 
-        // Prioridad 2: Usuario autenticado
-        if (auth()->check() && auth()->user()->tenant_id) {
-            $builder->where($model->getTable() . '.tenant_id', auth()->user()->tenant_id);
+        $guard = auth()->guard();
+
+        if (method_exists($guard, 'hasUser') && $guard->hasUser() && $guard->user()->tenant_id) {
+            $builder->where($model->getTable() . '.tenant_id', $guard->user()->tenant_id);
             return;
         }
 
-        // Si no hay contexto de tenant, no se aplica filtro
-        // (esto permite consultas administrativas globales si se necesita en el futuro)
-        // En producción se recomienda lanzar una excepción en este punto.
+        throw new TenantNotResolvedException();
     }
 }

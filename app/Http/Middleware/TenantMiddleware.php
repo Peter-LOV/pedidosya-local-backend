@@ -3,56 +3,125 @@
 namespace App\Http\Middleware;
 
 use App\Models\Tenant;
+use App\Support\Tenancy;
 use Closure;
 use Illuminate\Http\Request;
+use PHPOpenSourceSaver\JWTAuth\Exceptions\JWTException;
+use PHPOpenSourceSaver\JWTAuth\Facades\JWTAuth;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * TenantMiddleware
+ * TenantMiddleware (Sprint 2)
  *
- * Middleware responsable de identificar y establecer el tenant actual
- * en el contenedor de servicios de Laravel.
+ * Se registra en el grupo "api" con PREPEND en bootstrap/app.php, de modo que
+ * SIEMPRE corre antes de la autenticación (auth:api) y del route model binding.
+ * Así el TenantScope ya tiene contexto cuando Laravel carga al usuario o
+ * resuelve {product}, {user}, etc.
  *
- * Estrategias de identificación de tenant (en orden de prioridad):
- * 1. Usuario autenticado → usa su tenant_id
- * 2. Header X-Tenant (slug o id) → útil para APIs públicas o futuras expansiones
- * 3. Subdominio (preparado para el futuro)
+ * Fuentes del tenant (en orden de prioridad):
+ *  1. Claim tenant_id del JWT (Authorization: Bearer ...).
+ *  2. Header X-Tenant (slug o id numérico). Necesario en login/registro,
+ *     donde todavía no existe token.
  *
- * Una vez identificado, se hace bind de 'currentTenant' para que
- * el TenantScope y el trait BelongsToTenant puedan usarlo.
+ * Si llegan ambos y no coinciden, se responde 403 (evita usar un token de un
+ * negocio contra otro).
  */
 class TenantMiddleware
 {
-    /**
-     * Handle an incoming request.
-     */
     public function handle(Request $request, Closure $next): Response
     {
+        // Evita contextos "pegados" (tests, Octane, colas en el mismo proceso).
+        Tenancy::forget();
+
+        $header = $request->header('X-Tenant');
+        $tokenTenantId = $this->tenantIdFromToken($request);
+
         $tenant = null;
 
-        // 1. Si hay usuario autenticado, usamos su tenant
-        if (auth()->check() && auth()->user()->tenant_id) {
-            $tenant = Tenant::find(auth()->user()->tenant_id);
+        if ($tokenTenantId !== null) {
+            $tenant = Tenant::find($tokenTenantId);
+
+            if ($tenant && $header !== null && ! $this->matches($tenant, $header)) {
+                return response()->json([
+                    'message' => 'El token no pertenece al negocio indicado en X-Tenant.',
+                ], 403);
+            }
+        } elseif ($header !== null && $header !== '') {
+            $tenant = ctype_digit($header)
+                ? Tenant::find((int) $header)
+                : Tenant::where('slug', $header)->first();
+
+            if (! $tenant) {
+                return response()->json(['message' => 'Negocio no encontrado.'], 404);
+            }
         }
 
-        // 2. Fallback: Header X-Tenant (slug o id)
-        if (!$tenant && $request->hasHeader('X-Tenant')) {
-            $identifier = $request->header('X-Tenant');
+        if ($tenant) {
+            if (! $tenant->is_active) {
+                return response()->json(['message' => 'Este negocio está suspendido.'], 403);
+            }
 
-            $tenant = Tenant::query()
-                ->where('slug', $identifier)
-                ->orWhere('id', $identifier)
-                ->first();
-        }
-
-        // Si encontramos un tenant válido y activo, lo inyectamos
-        if ($tenant && $tenant->is_active) {
-            app()->instance('currentTenant', $tenant);
-
-            // Opcional: compartir con las vistas (si en el futuro hay Blade)
-            // view()->share('currentTenant', $tenant);
+            Tenancy::set($tenant);
         }
 
         return $next($request);
+    }
+
+    /**
+     * Limpia el contexto al terminar la petición.
+     */
+    public function terminate(Request $request, Response $response): void
+    {
+        Tenancy::forget();
+    }
+
+    private function matches(Tenant $tenant, string $identifier): bool
+    {
+        return ctype_digit($identifier)
+            ? $tenant->id === (int) $identifier
+            : $tenant->slug === $identifier;
+    }
+
+    /**
+     * Lee el claim tenant_id del token sin consultar la base de datos.
+     */
+    private function tenantIdFromToken(Request $request): ?int
+    {
+        $token = $request->bearerToken();
+
+        if (! $token) {
+            // Evita reutilizar un token de una petición anterior (tests / Octane).
+            JWTAuth::unsetToken();
+
+            return null;
+        }
+
+        try {
+            $value = JWTAuth::setToken($token)->getPayload()->get('tenant_id');
+
+            return $value !== null ? (int) $value : null;
+        } catch (JWTException $e) {
+            // Solo en /refresh aceptamos un token expirado para saber el tenant.
+            // La firma se valida después dentro de auth('api')->refresh().
+            if ($request->is('api/v1/auth/refresh')) {
+                return $this->unverifiedTenantId($token);
+            }
+
+            return null;
+        }
+    }
+
+    private function unverifiedTenantId(string $token): ?int
+    {
+        $parts = explode('.', $token);
+
+        if (count($parts) !== 3) {
+            return null;
+        }
+
+        $json = base64_decode(strtr($parts[1], '-_', '+/'), true);
+        $data = $json ? json_decode($json, true) : null;
+
+        return is_array($data) && isset($data['tenant_id']) ? (int) $data['tenant_id'] : null;
     }
 }
