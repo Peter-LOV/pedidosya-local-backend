@@ -1,7 +1,9 @@
 <?php
 
+use App\Http\Controllers\Api\V1\AddressController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\CategoryController;
+use App\Http\Controllers\Api\V1\OrderController;
 use App\Http\Controllers\Api\V1\ProductController;
 use App\Http\Controllers\Api\V1\TenantController;
 use App\Http\Controllers\Api\V1\UserController;
@@ -9,11 +11,16 @@ use Illuminate\Support\Facades\Route;
 
 /*
 |--------------------------------------------------------------------------
-| API Routes - Sprint 3 (Catálogo de productos)
+| API Routes - Sprint 4 (Núcleo de pedidos)
 |--------------------------------------------------------------------------
-| Acumulativo: incluye Sprint 1 (health), Sprint 2 (auth, usuarios) y Sprint 3.
+| Acumulativo: Sprint 1 (health) + Sprint 2 (auth, usuarios) + Sprint 3
+| (catálogo) + Sprint 4 (direcciones y pedidos).
 | TenantMiddleware corre en TODO el grupo api (ver bootstrap/app.php).
 */
+
+// Los ids de pedido y dirección siempre son numéricos
+Route::pattern('order', '[0-9]+');
+Route::pattern('address', '[0-9]+');
 
 // Salud (Sprint 1)
 Route::get('/health', fn () => response()->json([
@@ -49,6 +56,23 @@ Route::prefix('v1')->group(function () {
         Route::get('/categories/{category}', [CategoryController::class, 'show']);
         Route::get('/products', [ProductController::class, 'index']);
         Route::get('/products/{product}', [ProductController::class, 'show']);
+
+        // Sprint 4: pedidos (la visibilidad por rol se aplica dentro del controlador)
+        Route::get('/orders', [OrderController::class, 'index']);
+        Route::get('/orders/{order}', [OrderController::class, 'show']);
+
+        // ---------------- Solo cliente ----------------
+        Route::middleware('role:cliente')->group(function () {
+            // Sprint 4: libreta de direcciones
+            Route::get('/addresses', [AddressController::class, 'index']);
+            Route::post('/addresses', [AddressController::class, 'store']);
+            Route::get('/addresses/{address}', [AddressController::class, 'show']);
+            Route::match(['put', 'patch'], '/addresses/{address}', [AddressController::class, 'update']);
+            Route::delete('/addresses/{address}', [AddressController::class, 'destroy']);
+
+            // Sprint 4: crear pedido
+            Route::post('/orders', [OrderController::class, 'store'])->middleware('throttle:30,1');
+        });
 
         // ---------------- Solo administrador del tenant ----------------
         Route::middleware('role:admin')->group(function () {
