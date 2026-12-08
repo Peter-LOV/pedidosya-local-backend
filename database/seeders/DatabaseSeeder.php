@@ -9,7 +9,8 @@ class DatabaseSeeder extends Seeder
     public function run(): void
     {
         $this->call([
-            TenantSeeder::class,
+            TenantSeeder::class,   // Sprint 1-2: tenants + usuarios por rol
+            CatalogSeeder::class,  // Sprint 3: categorías y productos
         ]);
     }
 }
