@@ -33,6 +33,10 @@ class TenantMiddleware
         // Evita contextos "pegados" (tests, Octane, colas en el mismo proceso).
         Tenancy::forget();
 
+        // El guard JWT conserva el token de la petición anterior si el proceso se reutiliza
+        // (tests, Octane, workers). Se descarta para que lo relea del request actual.
+        $this->resetGuardToken();
+
         $header = $request->header('X-Tenant');
         $tokenTenantId = $this->tenantIdFromToken($request);
 
@@ -73,6 +77,15 @@ class TenantMiddleware
     public function terminate(Request $request, Response $response): void
     {
         Tenancy::forget();
+    }
+
+    private function resetGuardToken(): void
+    {
+        try {
+            auth('api')->unsetToken();
+        } catch (\Throwable $e) {
+            // Si el guard no expone el método no hay nada que reiniciar.
+        }
     }
 
     private function matches(Tenant $tenant, string $identifier): bool
