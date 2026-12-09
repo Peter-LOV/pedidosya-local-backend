@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\V1\AddressController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\CategoryController;
 use App\Http\Controllers\Api\V1\OrderController;
+use App\Http\Controllers\Api\V1\OrderStatusController;
 use App\Http\Controllers\Api\V1\ProductController;
 use App\Http\Controllers\Api\V1\TenantController;
 use App\Http\Controllers\Api\V1\UserController;
@@ -11,10 +12,10 @@ use Illuminate\Support\Facades\Route;
 
 /*
 |--------------------------------------------------------------------------
-| API Routes - Sprint 4 (Núcleo de pedidos)
+| API Routes - Sprint 5 (Máquina de estados)
 |--------------------------------------------------------------------------
 | Acumulativo: Sprint 1 (health) + Sprint 2 (auth, usuarios) + Sprint 3
-| (catálogo) + Sprint 4 (direcciones y pedidos).
+| (catálogo) + Sprint 4 (direcciones y pedidos) + Sprint 5 (cambios de estado).
 | TenantMiddleware corre en TODO el grupo api (ver bootstrap/app.php).
 */
 
@@ -60,6 +61,23 @@ Route::prefix('v1')->group(function () {
         // Sprint 4: pedidos (la visibilidad por rol se aplica dentro del controlador)
         Route::get('/orders', [OrderController::class, 'index']);
         Route::get('/orders/{order}', [OrderController::class, 'show']);
+
+        // Sprint 5: historial y cancelación (la regla de quién puede cancelar vive en OrderStateMachine)
+        Route::get('/orders/{order}/history', [OrderStatusController::class, 'history']);
+        Route::patch('/orders/{order}/cancel', [OrderStatusController::class, 'cancel']);
+
+        // Sprint 5: cocina (y admin)
+        Route::middleware('role:admin,cocina')->group(function () {
+            Route::patch('/orders/{order}/confirm', [OrderStatusController::class, 'confirm']);
+            Route::patch('/orders/{order}/preparing', [OrderStatusController::class, 'preparing']);
+            Route::patch('/orders/{order}/ready', [OrderStatusController::class, 'ready']);
+        });
+
+        // Sprint 5: reparto (y admin)
+        Route::middleware('role:admin,repartidor')->group(function () {
+            Route::patch('/orders/{order}/on-the-way', [OrderStatusController::class, 'onTheWay']);
+            Route::patch('/orders/{order}/delivered', [OrderStatusController::class, 'delivered']);
+        });
 
         // ---------------- Solo cliente ----------------
         Route::middleware('role:cliente')->group(function () {
