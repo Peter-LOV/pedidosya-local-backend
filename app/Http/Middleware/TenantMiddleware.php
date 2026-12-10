@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use App\Models\Tenant;
 use App\Support\Tenancy;
+use App\Support\TenantResolver;
 use Closure;
 use Illuminate\Http\Request;
 use PHPOpenSourceSaver\JWTAuth\Exceptions\JWTException;
@@ -25,9 +26,19 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * Si llegan ambos y no coinciden, se responde 403 (evita usar un token de un
  * negocio contra otro).
+ *
+ * Sprint 6:
+ *  - El tenant se resuelve con TenantResolver (caché Redis) → sin consulta a
+ *    PostgreSQL en cada petición (latencia).
+ *  - Tenancy::set() también fija app.current_tenant en la sesión de PostgreSQL,
+ *    activando las políticas de Row Level Security (segunda capa).
  */
 class TenantMiddleware
 {
+    public function __construct(private readonly TenantResolver $tenants)
+    {
+    }
+
     public function handle(Request $request, Closure $next): Response
     {
         // Evita contextos "pegados" (tests, Octane, colas en el mismo proceso).
@@ -43,7 +54,7 @@ class TenantMiddleware
         $tenant = null;
 
         if ($tokenTenantId !== null) {
-            $tenant = Tenant::find($tokenTenantId);
+            $tenant = $this->tenants->byId($tokenTenantId);
 
             if ($tenant && $header !== null && ! $this->matches($tenant, $header)) {
                 return response()->json([
@@ -51,9 +62,7 @@ class TenantMiddleware
                 ], 403);
             }
         } elseif ($header !== null && $header !== '') {
-            $tenant = ctype_digit($header)
-                ? Tenant::find((int) $header)
-                : Tenant::where('slug', $header)->first();
+            $tenant = $this->tenants->byIdentifier($header);
 
             if (! $tenant) {
                 return response()->json(['message' => 'Negocio no encontrado.'], 404);
