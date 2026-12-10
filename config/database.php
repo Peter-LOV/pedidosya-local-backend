@@ -17,7 +17,7 @@ return [
     |
     */
 
-    'default' => env('DB_CONNECTION', 'sqlite'),
+    'default' => env('DB_CONNECTION', 'pgsql'),
 
     /*
     |--------------------------------------------------------------------------
@@ -84,19 +84,35 @@ return [
             ]) : [],
         ],
 
+        /*
+         * PostgreSQL es el motor OBLIGATORIO del proyecto (caso práctico U3).
+         * - search_path fijo en "public".
+         * - DB_PERSISTENT=true reutiliza la conexión entre peticiones (PHP-FPM) y evita
+         *   pagar el handshake TCP + autenticación en cada request (latencia). Es seguro con
+         *   RLS porque el contexto del tenant se reescribe al establecer la conexión
+         *   (ver AppServiceProvider) y en cada petición (TenantMiddleware).
+         * - application_name permite identificar la app en pg_stat_activity.
+         */
         'pgsql' => [
             'driver' => 'pgsql',
             'url' => env('DB_URL'),
             'host' => env('DB_HOST', '127.0.0.1'),
             'port' => env('DB_PORT', '5432'),
-            'database' => env('DB_DATABASE', 'laravel'),
-            'username' => env('DB_USERNAME', 'root'),
+            'database' => env('DB_DATABASE', 'pedidosya'),
+            'username' => env('DB_USERNAME', 'pedidosya'),
             'password' => env('DB_PASSWORD', ''),
             'charset' => env('DB_CHARSET', 'utf8'),
             'prefix' => '',
             'prefix_indexes' => true,
             'search_path' => 'public',
             'sslmode' => env('DB_SSLMODE', 'prefer'),
+            'application_name' => env('DB_APPLICATION_NAME', 'pedidosya-local'),
+            // Misma zona horaria que la app: now()/CURRENT_TIMESTAMP de PostgreSQL coinciden con now() de Laravel
+            'timezone' => env('DB_TIMEZONE', env('APP_TIMEZONE', 'UTC')),
+            'options' => extension_loaded('pdo_pgsql') ? array_filter([
+                PDO::ATTR_PERSISTENT => (bool) env('DB_PERSISTENT', false),
+                PDO::ATTR_TIMEOUT => (int) env('DB_CONNECT_TIMEOUT', 5),
+            ]) : [],
         ],
 
         'sqlsrv' => [

@@ -242,7 +242,7 @@ class OrderTest extends TestCase
             ->assertStatus(404);
     }
 
-    public function test_la_cocina_solo_ve_pendientes_confirmados_y_en_preparacion(): void
+    public function test_la_cocina_solo_ve_pagados_confirmados_y_en_preparacion(): void
     {
         foreach (OrderStatus::cases() as $status) {
             $this->makeOrder($this->a, $this->clienteA, $status);
@@ -256,7 +256,8 @@ class OrderTest extends TestCase
         $statuses = collect($response->json('data'))->pluck('status')->all();
         sort($statuses);
 
-        $this->assertSame(['confirmado', 'en_preparacion', 'pendiente'], $statuses);
+        // Lo que no está pagado no entra a cocina
+        $this->assertSame(['confirmado', 'en_preparacion', 'pagado'], $statuses);
     }
 
     public function test_el_repartidor_ve_los_listos_y_solo_sus_pedidos_en_camino(): void

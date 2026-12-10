@@ -6,6 +6,7 @@ use App\Enums\OrderStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Order\CancelOrderRequest;
 use App\Http\Requests\Order\OrderTransitionRequest;
+use App\Http\Requests\Order\UpdateOrderStatusRequest;
 use App\Http\Resources\OrderResource;
 use App\Http\Resources\OrderStatusHistoryResource;
 use App\Models\Order;
@@ -57,6 +58,18 @@ class OrderStatusController extends Controller
     public function cancel(CancelOrderRequest $request, int $order): OrderResource
     {
         return $this->move($request, $order, OrderStatus::Cancelado);
+    }
+
+    /**
+     * PUT /orders/{order}/status  {"status": "en_preparacion", "note": "..."}
+     *
+     * "Avanzar flujo" genérico (diseño RESTful visto en clase). Aplica EXACTAMENTE
+     * las mismas reglas que los endpoints explícitos: el rol lo valida
+     * OrderStateMachine (403) y el flujo también (422).
+     */
+    public function update(UpdateOrderStatusRequest $request, int $order): OrderResource
+    {
+        return $this->move($request, $order, OrderStatus::from($request->validated('status')));
     }
 
     /**

@@ -10,6 +10,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Storage;
 use Tests\Concerns\CreatesOrders;
 use Tests\Concerns\CreatesTenants;
 use Tests\TestCase;
@@ -60,7 +61,13 @@ class OrderStatusTest extends TestCase
 
     public function test_flujo_completo_de_pendiente_a_entregado(): void
     {
+        Storage::fake('local');
         $order = $this->makeOrder($this->a, $this->clienteA);
+
+        // El cliente paga: pendiente → pagado
+        $this->actingWithToken($this->clienteA)
+            ->postJson($this->url($order, 'pay'), ['method' => 'tarjeta', 'card_token' => 'tok_visa'])
+            ->assertOk()->assertJsonPath('data.status', 'pagado');
 
         $this->actingWithToken($this->cocinaA)
             ->patchJson($this->url($order, 'confirm'))
@@ -85,7 +92,7 @@ class OrderStatusTest extends TestCase
             ->patchJson($this->url($order, 'delivered'))
             ->assertOk()->assertJsonPath('data.status', 'entregado');
 
-        // Historial automático: creación + 5 transiciones, en orden
+        // Historial automático: creación + 6 transiciones, en orden
         $trail = DB::table('order_status_histories')
             ->where('order_id', $order->id)
             ->orderBy('id')
@@ -93,12 +100,13 @@ class OrderStatusTest extends TestCase
             ->all();
 
         $this->assertSame(
-            ['pendiente', 'confirmado', 'en_preparacion', 'listo', 'en_camino', 'entregado'],
+            ['pendiente', 'pagado', 'confirmado', 'en_preparacion', 'listo', 'en_camino', 'entregado'],
             $trail
         );
 
         // Marcas de tiempo
         $fresh = Order::withoutGlobalScopes()->findOrFail($order->id);
+        $this->assertNotNull($fresh->paid_at);
         $this->assertNotNull($fresh->confirmed_at);
         $this->assertNotNull($fresh->preparing_at);
         $this->assertNotNull($fresh->ready_at);
@@ -107,25 +115,52 @@ class OrderStatusTest extends TestCase
         $this->assertNull($fresh->cancelled_at);
     }
 
+    public function test_el_endpoint_generico_put_status_aplica_las_mismas_reglas(): void
+    {
+        $order = $this->makeOrder($this->a, $this->clienteA, OrderStatus::Pagado);
+
+        // Cocina avanza con PUT /status
+        $this->actingWithToken($this->cocinaA)
+            ->putJson($this->url($order, 'status'), ['status' => 'confirmado', 'note' => 'OK'])
+            ->assertOk()->assertJsonPath('data.status', 'confirmado');
+
+        // El cliente ve su pedido pero no puede moverlo en cocina (403)
+        $this->actingWithToken($this->clienteA)
+            ->putJson($this->url($order, 'status'), ['status' => 'en_preparacion'])
+            ->assertStatus(403);
+
+        // Nadie, ni el admin, puede saltar estados (422)
+        $this->actingWithToken($this->adminA)
+            ->putJson($this->url($order, 'status'), ['status' => 'entregado'])
+            ->assertStatus(422)->assertJsonPath('allowed', ['en_preparacion', 'cancelado']);
+
+        // "pagado" solo se alcanza cobrando
+        $this->actingWithToken($this->adminA)
+            ->putJson($this->url($order, 'status'), ['status' => 'pagado'])
+            ->assertStatus(422)->assertJsonValidationErrors('status');
+
+        $this->assertSame('confirmado', $this->statusOf($order));
+    }
+
     /* ======================= Flujo inválido ======================= */
 
     public function test_no_se_pueden_saltar_estados(): void
     {
-        $order = $this->makeOrder($this->a, $this->clienteA); // pendiente
+        $order = $this->makeOrder($this->a, $this->clienteA, OrderStatus::Pagado);
 
         $this->actingWithToken($this->cocinaA)
             ->patchJson($this->url($order, 'ready'))
             ->assertStatus(422)
-            ->assertJsonPath('from', 'pendiente')
+            ->assertJsonPath('from', 'pagado')
             ->assertJsonPath('to', 'listo')
             ->assertJsonPath('allowed', ['confirmado', 'cancelado']);
 
-        $this->assertSame('pendiente', $this->statusOf($order));
+        $this->assertSame('pagado', $this->statusOf($order));
     }
 
     public function test_repetir_una_transicion_ya_aplicada_falla(): void
     {
-        $order = $this->makeOrder($this->a, $this->clienteA);
+        $order = $this->makeOrder($this->a, $this->clienteA, OrderStatus::Pagado);
 
         $this->actingWithToken($this->cocinaA)->patchJson($this->url($order, 'confirm'))->assertOk();
         $this->actingWithToken($this->cocinaA)->patchJson($this->url($order, 'confirm'))->assertStatus(422);
@@ -152,14 +187,14 @@ class OrderStatusTest extends TestCase
 
     public function test_los_roles_sin_permiso_reciben_403(): void
     {
-        $pendiente = $this->makeOrder($this->a, $this->clienteA);
+        $pagado = $this->makeOrder($this->a, $this->clienteA, OrderStatus::Pagado);
         $listo = $this->makeOrder($this->a, $this->clienteA, OrderStatus::Listo);
 
         $this->actingWithToken($this->clienteA)
-            ->patchJson($this->url($pendiente, 'confirm'))->assertStatus(403);
+            ->patchJson($this->url($pagado, 'confirm'))->assertStatus(403);
 
         $this->actingWithToken($this->repartidorA)
-            ->patchJson($this->url($pendiente, 'confirm'))->assertStatus(403);
+            ->patchJson($this->url($pagado, 'confirm'))->assertStatus(403);
 
         $this->actingWithToken($this->cocinaA)
             ->patchJson($this->url($listo, 'on-the-way'))->assertStatus(403);
@@ -167,7 +202,7 @@ class OrderStatusTest extends TestCase
         $this->actingWithToken($this->cocinaA)
             ->patchJson($this->url($listo, 'delivered'))->assertStatus(403);
 
-        $this->assertSame('pendiente', $this->statusOf($pendiente));
+        $this->assertSame('pagado', $this->statusOf($pagado));
         $this->assertSame('listo', $this->statusOf($listo));
     }
 
@@ -320,7 +355,7 @@ class OrderStatusTest extends TestCase
 
     public function test_el_historial_registra_quien_cambio_el_estado(): void
     {
-        $order = $this->makeOrder($this->a, $this->clienteA);
+        $order = $this->makeOrder($this->a, $this->clienteA, OrderStatus::Pagado);
 
         $this->actingWithToken($this->cocinaA)
             ->patchJson($this->url($order, 'confirm'), ['note' => 'Entra a cocina'])
@@ -331,7 +366,7 @@ class OrderStatusTest extends TestCase
             ->assertOk()
             ->assertJsonCount(2, 'data')
             ->assertJsonPath('data.0.to_status', 'pendiente')
-            ->assertJsonPath('data.1.from_status', 'pendiente')
+            ->assertJsonPath('data.1.from_status', 'pagado')
             ->assertJsonPath('data.1.to_status', 'confirmado')
             ->assertJsonPath('data.1.changed_by.name', $this->cocinaA->name)
             ->assertJsonPath('data.1.note', 'Entra a cocina');
@@ -350,7 +385,7 @@ class OrderStatusTest extends TestCase
     {
         Event::fake([OrderStatusChanged::class]);
 
-        $order = $this->makeOrder($this->a, $this->clienteA);
+        $order = $this->makeOrder($this->a, $this->clienteA, OrderStatus::Pagado);
 
         $this->actingWithToken($this->cocinaA)
             ->patchJson($this->url($order, 'confirm'))
@@ -360,7 +395,7 @@ class OrderStatusTest extends TestCase
             OrderStatusChanged::class,
             fn (OrderStatusChanged $e) => $e->orderId === $order->id
                 && $e->tenantId === $this->a->id
-                && $e->from === 'pendiente'
+                && $e->from === 'pagado'
                 && $e->to === 'confirmado'
                 && $e->actorId === $this->cocinaA->id
         );
@@ -370,7 +405,7 @@ class OrderStatusTest extends TestCase
     {
         Event::fake([OrderStatusChanged::class]);
 
-        $order = $this->makeOrder($this->a, $this->clienteA);
+        $order = $this->makeOrder($this->a, $this->clienteA, OrderStatus::Pagado);
 
         $this->actingWithToken($this->cocinaA)
             ->patchJson($this->url($order, 'ready'))
@@ -382,15 +417,27 @@ class OrderStatusTest extends TestCase
     public function test_el_detalle_informa_las_acciones_disponibles_segun_el_rol(): void
     {
         $pendiente = $this->makeOrder($this->a, $this->clienteA);
+        $pagado = $this->makeOrder($this->a, $this->clienteA, OrderStatus::Pagado);
         $listo = $this->makeOrder($this->a, $this->clienteA, OrderStatus::Listo);
 
+        // Lo no pagado ni siquiera es visible para la cocina
         $this->actingWithToken($this->cocinaA)
             ->getJson("/api/v1/orders/{$pendiente->id}")
+            ->assertStatus(404);
+
+        $this->actingWithToken($this->cocinaA)
+            ->getJson("/api/v1/orders/{$pagado->id}")
             ->assertOk()
             ->assertJsonPath('data.available_transitions', ['confirmado', 'cancelado']);
 
+        // "pagado" = el front muestra el botón Pagar
         $this->actingWithToken($this->clienteA)
             ->getJson("/api/v1/orders/{$pendiente->id}")
+            ->assertOk()
+            ->assertJsonPath('data.available_transitions', ['pagado', 'cancelado']);
+
+        $this->actingWithToken($this->clienteA)
+            ->getJson("/api/v1/orders/{$pagado->id}")
             ->assertOk()
             ->assertJsonPath('data.available_transitions', ['cancelado']);
 

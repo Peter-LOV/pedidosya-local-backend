@@ -19,9 +19,9 @@ class TenantSeeder extends Seeder
     public function run(): void
     {
         $tenants = [
-            ['name' => 'Pizza Roma',   'slug' => 'pizza-roma',   'mail' => 'pizzaroma'],
-            ['name' => 'Burger House', 'slug' => 'burger-house', 'mail' => 'burgerhouse'],
-            ['name' => 'Sushi Go',     'slug' => 'sushi-go',     'mail' => 'sushigo'],
+            ['name' => 'Pizza Roma',   'slug' => 'pizza-roma',   'mail' => 'pizzaroma',   'fee' => 1.50],
+            ['name' => 'Burger House', 'slug' => 'burger-house', 'mail' => 'burgerhouse', 'fee' => 1.00],
+            ['name' => 'Sushi Go',     'slug' => 'sushi-go',     'mail' => 'sushigo',     'fee' => 2.00],
         ];
 
         foreach ($tenants as $data) {
@@ -29,7 +29,19 @@ class TenantSeeder extends Seeder
                 'name' => $data['name'],
                 'slug' => $data['slug'],
                 'domain' => null,
+                'phone' => '02-2' . random_int(100000, 999999),
                 'is_active' => true,
+                // RF-01.4: configuración del negocio en JSONB
+                'settings' => [
+                    'delivery_fee' => $data['fee'],
+                    'min_order' => 5,
+                    'is_open' => true,
+                    'opening_hours' => [
+                        'lun' => '11:00-22:00', 'mar' => '11:00-22:00', 'mie' => '11:00-22:00',
+                        'jue' => '11:00-22:00', 'vie' => '11:00-23:00', 'sab' => '12:00-23:00', 'dom' => 'cerrado',
+                    ],
+                    'delivery_zone' => ['radius_km' => 5, 'neighborhoods' => ['Centro', 'Norte']],
+                ],
             ]);
 
             foreach (User::ROLES as $role) {

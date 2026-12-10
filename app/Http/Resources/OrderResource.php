@@ -35,8 +35,13 @@ class OrderResource extends JsonResource
             'courier_id' => $this->courier_id,
             'cancel_reason' => $this->cancel_reason,
 
+            'paid' => $this->paid_at !== null,
+            'payment' => new PaymentResource($this->whenLoaded('activePayment')),
+            'invoice_available' => $this->invoice_path !== null,
+
             'timeline' => [
                 'created_at' => $this->created_at?->toIso8601String(),
+                'paid_at' => $this->paid_at?->toIso8601String(),
                 'confirmed_at' => $this->confirmed_at?->toIso8601String(),
                 'preparing_at' => $this->preparing_at?->toIso8601String(),
                 'ready_at' => $this->ready_at?->toIso8601String(),

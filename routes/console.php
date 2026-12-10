@@ -1,8 +1,19 @@
 <?php
 
-use Illuminate\Foundation\Inspiring;
-use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Schedule;
 
-Artisan::command('inspire', function () {
-    $this->comment(Inspiring::quote());
-})->purpose('Display an inspiring quote');
+/*
+|--------------------------------------------------------------------------
+| Tareas programadas (php artisan schedule:work  /  contenedor "scheduler")
+|--------------------------------------------------------------------------
+*/
+
+// Cancela pedidos sin pagar y repone su stock
+Schedule::command('orders:expire-unpaid')
+    ->everyFiveMinutes()
+    ->withoutOverlapping()
+    ->onOneServer();
+
+// Limpia jobs fallidos antiguos y el registro de lotes
+Schedule::command('queue:prune-failed --hours=168')->daily();
+Schedule::command('queue:prune-batches --hours=48')->daily();

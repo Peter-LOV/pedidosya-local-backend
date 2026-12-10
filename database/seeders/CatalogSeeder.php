@@ -4,9 +4,11 @@ namespace Database\Seeders;
 
 use App\Models\Category;
 use App\Models\Product;
+use App\Models\Tag;
 use App\Models\Tenant;
 use App\Support\Tenancy;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Str;
 
 /**
  * CatalogSeeder (Sprint 3)
@@ -15,6 +17,9 @@ use Illuminate\Database\Seeder;
  * para que BelongsToTenant asigne tenant_id automáticamente (prueba del trait).
  *
  * Cada negocio incluye un producto INACTIVO para probar la visibilidad por rol.
+ *
+ * Sprint 6: etiquetas por negocio y relación N:M producto ↔ etiqueta
+ * (tabla puente product_tag).
  */
 class CatalogSeeder extends Seeder
 {
@@ -29,6 +34,9 @@ class CatalogSeeder extends Seeder
 
             Tenancy::set($tenant);
 
+            $tags = collect(['Vegano', 'Picante', 'Sin gluten', 'Popular'])
+                ->mapWithKeys(fn ($name) => [$name => Tag::create(['name' => $name, 'slug' => Str::slug($name)])]);
+
             foreach ($categories as $position => $data) {
                 $category = Category::create([
                     'name' => $data['name'],
@@ -38,7 +46,7 @@ class CatalogSeeder extends Seeder
                 ]);
 
                 foreach ($data['products'] as $item) {
-                    Product::create([
+                    $product = Product::create([
                         'category_id' => $category->id,
                         'name' => $item['name'],
                         'description' => $item['description'] ?? null,
@@ -46,6 +54,10 @@ class CatalogSeeder extends Seeder
                         'stock' => $item['stock'] ?? null,
                         'is_active' => $item['active'] ?? true,
                     ]);
+
+                    if (! empty($item['tags'])) {
+                        $product->syncTags($tags->only($item['tags'])->pluck('id')->all());
+                    }
                 }
             }
 
@@ -58,8 +70,8 @@ class CatalogSeeder extends Seeder
         return [
             'pizza-roma' => [
                 ['name' => 'Pizzas', 'description' => 'Masa artesanal al horno de leña', 'products' => [
-                    ['name' => 'Margarita', 'price' => 8.50, 'description' => 'Tomate, mozzarella y albahaca'],
-                    ['name' => 'Pepperoni', 'price' => 9.90, 'description' => 'Mozzarella y pepperoni'],
+                    ['name' => 'Margarita', 'price' => 8.50, 'description' => 'Tomate, mozzarella y albahaca', 'tags' => ['Popular']],
+                    ['name' => 'Pepperoni', 'price' => 9.90, 'description' => 'Mozzarella y pepperoni', 'tags' => ['Picante', 'Popular']],
                     ['name' => 'Cuatro Quesos', 'price' => 10.50],
                     ['name' => 'Hawaiana', 'price' => 9.50, 'active' => false],
                 ]],
@@ -73,13 +85,13 @@ class CatalogSeeder extends Seeder
             ],
             'burger-house' => [
                 ['name' => 'Hamburguesas', 'products' => [
-                    ['name' => 'Clásica', 'price' => 6.50],
+                    ['name' => 'Clásica', 'price' => 6.50, 'tags' => ['Popular']],
                     ['name' => 'Doble queso', 'price' => 8.50],
-                    ['name' => 'BBQ', 'price' => 8.00],
-                    ['name' => 'Vegana', 'price' => 7.50, 'active' => false],
+                    ['name' => 'BBQ', 'price' => 8.00, 'tags' => ['Picante']],
+                    ['name' => 'Vegana', 'price' => 7.50, 'active' => false, 'tags' => ['Vegano']],
                 ]],
                 ['name' => 'Acompañamientos', 'products' => [
-                    ['name' => 'Papas fritas', 'price' => 2.50],
+                    ['name' => 'Papas fritas', 'price' => 2.50, 'tags' => ['Vegano', 'Sin gluten']],
                     ['name' => 'Aros de cebolla', 'price' => 3.00],
                 ]],
                 ['name' => 'Bebidas', 'products' => [
@@ -89,12 +101,12 @@ class CatalogSeeder extends Seeder
             ],
             'sushi-go' => [
                 ['name' => 'Rolls', 'products' => [
-                    ['name' => 'California', 'price' => 7.50],
+                    ['name' => 'California', 'price' => 7.50, 'tags' => ['Popular']],
                     ['name' => 'Philadelphia', 'price' => 8.00],
                     ['name' => 'Tempura', 'price' => 8.50, 'active' => false],
                 ]],
                 ['name' => 'Nigiri', 'products' => [
-                    ['name' => 'Salmón', 'price' => 5.00],
+                    ['name' => 'Salmón', 'price' => 5.00, 'tags' => ['Sin gluten']],
                     ['name' => 'Atún', 'price' => 5.50],
                 ]],
                 ['name' => 'Bebidas', 'products' => [

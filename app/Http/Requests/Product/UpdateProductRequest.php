@@ -28,6 +28,12 @@ class UpdateProductRequest extends FormRequest
                     fn ($q) => $q->where('tenant_id', Tenancy::id())->whereNull('deleted_at')
                 ),
             ],
+            // Relación N:M: solo etiquetas del mismo tenant
+            'tag_ids' => ['sometimes', 'array', 'max:20'],
+            'tag_ids.*' => [
+                'integer', 'distinct',
+                Rule::exists('tags', 'id')->where(fn ($q) => $q->where('tenant_id', Tenancy::id())),
+            ],
         ];
     }
 }

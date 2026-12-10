@@ -2,6 +2,7 @@
 
 use App\Exceptions\TenantNotResolvedException;
 use App\Http\Middleware\RoleMiddleware;
+use App\Http\Middleware\ServerTiming;
 use App\Http\Middleware\TenantMiddleware;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -23,6 +24,7 @@ return Application::configure(basePath: dirname(__DIR__))
          * contexto cuando Laravel carga al usuario autenticado.
          */
         $middleware->api(prepend: [
+            ServerTiming::class,     // mide latencia total, de BD y de arranque (Server-Timing)
             TenantMiddleware::class,
         ]);
 
