@@ -1,0 +1,548 @@
+openapi: 3.0.3
+info:
+  title: PedidosYa Local — API REST v1
+  version: 1.0.0
+  description: |
+    Backend multitenant de procesamiento de pedidos (Laravel + PostgreSQL).
+
+    **Cómo probar**
+    1. `POST /auth/login` con el header `X-Tenant: pizza-roma` (usuarios del seeder, contraseña `password`).
+    2. Copia `access_token` y pulsa **Authorize** (Bearer).
+    3. Con token ya no hace falta `X-Tenant`: el negocio viaja dentro del JWT.
+
+    **Flujo del pedido**
+    `pendiente → pagado → confirmado → en_preparacion → listo → en_camino → entregado` (o `cancelado`).
+
+    **Códigos de error comunes**
+    `401` sin token · `403` rol sin permiso / negocio suspendido · `404` no existe **o no es tuyo** ·
+    `409` conflicto (ya pagado) · `422` validación o transición inválida · `402` pago rechazado · `503` pasarela caída.
+servers:
+  - url: /api/v1
+tags:
+  - name: Salud
+  - name: Negocios
+  - name: Autenticación
+  - name: Catálogo
+  - name: Direcciones
+  - name: Pedidos
+  - name: Flujo del pedido
+  - name: Pagos
+  - name: Notificaciones
+  - name: Administración
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    XTenant:
+      name: X-Tenant
+      in: header
+      required: true
+      description: Slug o id del negocio (solo en rutas sin token)
+      schema: { type: string, example: pizza-roma }
+    OrderId:
+      name: order
+      in: path
+      required: true
+      schema: { type: integer }
+  responses:
+    Unauthorized:
+      description: Token ausente, inválido o expirado
+    Forbidden:
+      description: El rol no puede realizar esta acción (RBAC) o el negocio está suspendido
+    NotFound:
+      description: No existe o pertenece a otro negocio / otro usuario (aislamiento)
+    ValidationError:
+      description: Datos inválidos
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ValidationError' }
+    InvalidTransition:
+      description: El flujo no permite esa transición
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/TransitionError' }
+  schemas:
+    OrderStatus:
+      type: string
+      enum: [pendiente, pagado, confirmado, en_preparacion, listo, en_camino, entregado, cancelado]
+    Money:
+      type: string
+      pattern: '^\d+\.\d{2}$'
+      example: '19.50'
+    ValidationError:
+      type: object
+      properties:
+        message: { type: string }
+        errors:
+          type: object
+          additionalProperties: { type: array, items: { type: string } }
+    TransitionError:
+      type: object
+      properties:
+        message: { type: string, example: No se puede pasar el pedido de «Pagado» a «Listo». }
+        from: { $ref: '#/components/schemas/OrderStatus' }
+        to: { $ref: '#/components/schemas/OrderStatus' }
+        allowed: { type: array, items: { $ref: '#/components/schemas/OrderStatus' } }
+    TokenResponse:
+      type: object
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, example: bearer }
+        expires_in: { type: integer, example: 900 }
+        user: { $ref: '#/components/schemas/User' }
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        email: { type: string }
+        role: { type: string, enum: [admin, cocina, repartidor, cliente] }
+    Tenant:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        slug: { type: string }
+        phone: { type: string, nullable: true }
+        logo_url: { type: string, nullable: true }
+        is_active: { type: boolean }
+        is_open: { type: boolean }
+        delivery_fee: { $ref: '#/components/schemas/Money' }
+        settings:
+          type: object
+          description: Configuración JSONB del negocio
+          example:
+            delivery_fee: 1.5
+            min_order: 5
+            is_open: true
+            opening_hours: { lun: '11:00-22:00', dom: cerrado }
+            delivery_zone: { radius_km: 5, neighborhoods: [Centro, Norte] }
+    Tag:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        slug: { type: string }
+    Product:
+      type: object
+      properties:
+        id: { type: integer }
+        category_id: { type: integer, nullable: true }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        price: { $ref: '#/components/schemas/Money' }
+        stock: { type: integer, nullable: true, description: 'null = sin control de stock' }
+        in_stock: { type: boolean }
+        is_active: { type: boolean }
+        tags: { type: array, items: { $ref: '#/components/schemas/Tag' } }
+    Payment:
+      type: object
+      properties:
+        id: { type: integer }
+        method: { type: string, enum: [tarjeta, transferencia, efectivo] }
+        status: { type: string, enum: [procesando, aprobado, rechazado, reembolso_pendiente, reembolsado] }
+        amount: { $ref: '#/components/schemas/Money' }
+        currency: { type: string, example: USD }
+        provider_reference: { type: string, nullable: true }
+        failure_reason: { type: string, nullable: true }
+        last4: { type: string, nullable: true }
+    OrderItem:
+      type: object
+      properties:
+        product_id: { type: integer, nullable: true }
+        product_name: { type: string }
+        unit_price: { $ref: '#/components/schemas/Money' }
+        quantity: { type: integer }
+        line_total: { $ref: '#/components/schemas/Money' }
+    Order:
+      type: object
+      properties:
+        id: { type: integer }
+        code: { type: string, example: PD-8KQ2ZX }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        status_label: { type: string }
+        available_transitions:
+          type: array
+          description: Acciones que el usuario autenticado puede ejecutar ahora ("pagado" = botón Pagar)
+          items: { $ref: '#/components/schemas/OrderStatus' }
+        subtotal: { $ref: '#/components/schemas/Money' }
+        delivery_fee: { $ref: '#/components/schemas/Money' }
+        total: { $ref: '#/components/schemas/Money' }
+        paid: { type: boolean }
+        payment: { $ref: '#/components/schemas/Payment' }
+        invoice_available: { type: boolean }
+        courier_id: { type: integer, nullable: true }
+        cancel_reason: { type: string, nullable: true }
+        timeline:
+          type: object
+          additionalProperties: { type: string, format: date-time, nullable: true }
+        items: { type: array, items: { $ref: '#/components/schemas/OrderItem' } }
+
+security:
+  - bearer: []
+
+paths:
+  /health:
+    get:
+      tags: [Salud]
+      summary: Liveness (no toca la base de datos)
+      security: []
+      responses: { '200': { description: OK } }
+  /health/ready:
+    get:
+      tags: [Salud]
+      summary: Readiness — PostgreSQL, caché y cola con su latencia
+      security: []
+      responses:
+        '200': { description: Listo para recibir tráfico }
+        '503': { description: Alguna dependencia falla }
+
+  /tenants/register:
+    post:
+      tags: [Negocios]
+      summary: Registrar un negocio nuevo y su administrador
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, admin_name, admin_email, admin_password]
+              properties:
+                name: { type: string, example: Tacos Don Pepe }
+                slug: { type: string, example: tacos-don-pepe }
+                admin_name: { type: string }
+                admin_email: { type: string, format: email }
+                admin_password: { type: string, minLength: 8 }
+      responses:
+        '201': { description: Negocio creado (incluye token del admin) }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /tenant:
+    get:
+      tags: [Negocios]
+      summary: Datos del negocio del token
+      responses:
+        '200':
+          description: OK
+          content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Tenant' } } } } }
+    patch:
+      tags: [Negocios]
+      summary: Configurar el negocio (admin). Los settings se fusionan.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                phone: { type: string }
+                logo_url: { type: string, format: uri }
+                settings: { $ref: '#/components/schemas/Tenant/properties/settings' }
+      responses:
+        '200': { description: OK }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /auth/register:
+    post:
+      tags: [Autenticación]
+      summary: Registro de cliente final
+      security: []
+      parameters: [{ $ref: '#/components/parameters/XTenant' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+      responses:
+        '201': { description: Cliente creado, content: { application/json: { schema: { $ref: '#/components/schemas/TokenResponse' } } } }
+  /auth/login:
+    post:
+      tags: [Autenticación]
+      summary: Login (emite JWT con tenant_id y rol)
+      security: []
+      parameters: [{ $ref: '#/components/parameters/XTenant' }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, example: cliente@pizzaroma.test }
+                password: { type: string, example: password }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/TokenResponse' } } } }
+        '401': { description: Credenciales inválidas }
+  /auth/refresh:
+    post:
+      tags: [Autenticación]
+      summary: Renovar el token (acepta uno vencido dentro de JWT_REFRESH_TTL)
+      responses: { '200': { description: Nuevo token } }
+  /auth/logout:
+    post:
+      tags: [Autenticación]
+      summary: Cerrar sesión (invalida el token)
+      responses: { '200': { description: OK } }
+  /auth/me:
+    get:
+      tags: [Autenticación]
+      summary: Usuario y negocio actuales
+      responses: { '200': { description: OK } }
+
+  /categories:
+    get:
+      tags: [Catálogo]
+      summary: Listar categorías
+      responses: { '200': { description: OK } }
+    post:
+      tags: [Catálogo]
+      summary: Crear categoría (admin)
+      responses: { '201': { description: Creada } }
+  /products:
+    get:
+      tags: [Catálogo]
+      summary: Listar productos (ILIKE para buscar, filtro por etiqueta)
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: category_id, in: query, schema: { type: integer } }
+        - { name: tag, in: query, schema: { type: string, example: vegano } }
+        - { name: per_page, in: query, schema: { type: integer, maximum: 50 } }
+      responses:
+        '200':
+          description: OK
+          content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Product' } } } } } }
+    post:
+      tags: [Catálogo]
+      summary: Crear producto (admin)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, price]
+              properties:
+                name: { type: string }
+                price: { type: number }
+                stock: { type: integer, nullable: true }
+                category_id: { type: integer }
+                tag_ids: { type: array, items: { type: integer }, description: 'Relación N:M (tabla puente product_tag)' }
+      responses: { '201': { description: Creado } }
+  /products/{product}:
+    parameters: [{ name: product, in: path, required: true, schema: { type: integer } }]
+    get: { tags: [Catálogo], summary: Ver producto, responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/NotFound' } } }
+    patch: { tags: [Catálogo], summary: Editar producto (admin), responses: { '200': { description: OK } } }
+    delete: { tags: [Catálogo], summary: Eliminar producto (soft delete, admin), responses: { '204': { description: Eliminado } } }
+  /tags:
+    get:
+      tags: [Catálogo]
+      summary: Etiquetas del negocio
+      responses: { '200': { description: OK } }
+    post:
+      tags: [Catálogo]
+      summary: Crear etiqueta (admin)
+      requestBody: { content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, example: Vegano } } } } } }
+      responses: { '201': { description: Creada }, '422': { $ref: '#/components/responses/ValidationError' } }
+
+  /addresses:
+    get: { tags: [Direcciones], summary: Mis direcciones (cliente), responses: { '200': { description: OK } } }
+    post:
+      tags: [Direcciones]
+      summary: Agregar dirección (cliente)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, address_line]
+              properties:
+                label: { type: string, example: Casa }
+                address_line: { type: string }
+                reference: { type: string }
+                phone: { type: string }
+                is_default: { type: boolean }
+      responses: { '201': { description: Creada } }
+
+  /orders:
+    get:
+      tags: [Pedidos]
+      summary: Listar pedidos visibles para mi rol
+      description: |
+        cliente → los suyos · cocina → pagado/confirmado/en_preparacion ·
+        repartidor → listos + los suyos en camino · admin → todos los del negocio
+      parameters:
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/OrderStatus' } }
+      responses: { '200': { description: OK } }
+    post:
+      tags: [Pedidos]
+      summary: Crear pedido (cliente) — transacción ACID con bloqueo de stock
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address_id, items]
+              properties:
+                address_id: { type: integer }
+                notes: { type: string }
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [product_id, quantity]
+                    properties:
+                      product_id: { type: integer }
+                      quantity: { type: integer, minimum: 1, maximum: 99 }
+                      notes: { type: string }
+      responses:
+        '201': { description: Pedido creado en estado pendiente, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Order' } } } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /orders/{order}:
+    parameters: [{ $ref: '#/components/parameters/OrderId' }]
+    get:
+      tags: [Pedidos]
+      summary: Detalle del pedido
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Order' } } } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /orders/{order}/history:
+    parameters: [{ $ref: '#/components/parameters/OrderId' }]
+    get: { tags: [Pedidos], summary: Historial de estados (quién, cuándo, de qué a qué), responses: { '200': { description: OK } } }
+  /orders/{order}/invoice:
+    parameters: [{ $ref: '#/components/parameters/OrderId' }]
+    get:
+      tags: [Pedidos]
+      summary: Descargar la factura (la genera un job en segundo plano)
+      responses:
+        '200': { description: PDF (o HTML si dompdf no está instalado) }
+        '202': { description: Se está generando; reintentar (header Retry-After) }
+        '409': { description: El pedido aún no está pagado }
+
+  /orders/{order}/pay:
+    parameters: [{ $ref: '#/components/parameters/OrderId' }]
+    post:
+      tags: [Pagos]
+      summary: Pagar el pedido (cliente dueño o admin)
+      description: |
+        Pasarela simulada: `card_token = tok_rechazada` → 402, `tok_error` → 503, cualquier otro → aprobado.
+        Un índice único parcial de PostgreSQL impide dos pagos vigentes para el mismo pedido.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [method]
+              properties:
+                method: { type: string, enum: [tarjeta, transferencia, efectivo] }
+                card_token: { type: string, example: tok_visa, description: Obligatorio con tarjeta }
+                reference: { type: string, description: Nº de comprobante de transferencia }
+      responses:
+        '200': { description: Pago aprobado; el pedido pasa a pagado }
+        '402': { description: Pago rechazado; el pedido sigue pendiente }
+        '409': { description: Ya pagado o hay un pago en curso }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { description: La pasarela no respondió }
+  /orders/{order}/payments:
+    parameters: [{ $ref: '#/components/parameters/OrderId' }]
+    get:
+      tags: [Pagos]
+      summary: Intentos de pago del pedido
+      responses:
+        '200':
+          description: OK
+          content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Payment' } } } } } }
+
+  /orders/{order}/status:
+    parameters: [{ $ref: '#/components/parameters/OrderId' }]
+    put:
+      tags: [Flujo del pedido]
+      summary: Avanzar flujo (genérico)
+      description: Mismas reglas que los endpoints explícitos. "pagado" solo se alcanza con /pay.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [confirmado, en_preparacion, listo, en_camino, entregado, cancelado] }
+                note: { type: string }
+                reason: { type: string, description: Obligatorio al cancelar si no eres cliente }
+                courier_id: { type: integer, description: Solo admin al despachar }
+      responses:
+        '200': { description: OK }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/InvalidTransition' }
+  /orders/{order}/confirm:
+    parameters: [{ $ref: '#/components/parameters/OrderId' }]
+    patch: { tags: [Flujo del pedido], summary: 'pagado → confirmado (cocina/admin)', responses: { '200': { description: OK }, '422': { $ref: '#/components/responses/InvalidTransition' } } }
+  /orders/{order}/preparing:
+    parameters: [{ $ref: '#/components/parameters/OrderId' }]
+    patch: { tags: [Flujo del pedido], summary: 'confirmado → en_preparacion (cocina/admin)', responses: { '200': { description: OK } } }
+  /orders/{order}/ready:
+    parameters: [{ $ref: '#/components/parameters/OrderId' }]
+    patch: { tags: [Flujo del pedido], summary: 'en_preparacion → listo (cocina/admin)', responses: { '200': { description: OK } } }
+  /orders/{order}/on-the-way:
+    parameters: [{ $ref: '#/components/parameters/OrderId' }]
+    patch: { tags: [Flujo del pedido], summary: 'listo → en_camino (repartidor se autoasigna / admin asigna)', responses: { '200': { description: OK } } }
+  /orders/{order}/delivered:
+    parameters: [{ $ref: '#/components/parameters/OrderId' }]
+    patch: { tags: [Flujo del pedido], summary: 'en_camino → entregado (repartidor asignado / admin)', responses: { '200': { description: OK } } }
+  /orders/{order}/cancel:
+    parameters: [{ $ref: '#/components/parameters/OrderId' }]
+    patch:
+      tags: [Flujo del pedido]
+      summary: Cancelar (repone stock y reembolsa si estaba pagado)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { reason: { type: string } } } } } }
+      responses: { '200': { description: OK }, '403': { $ref: '#/components/responses/Forbidden' } }
+
+  /notifications:
+    get:
+      tags: [Notificaciones]
+      summary: Mis notificaciones (las crea el worker de colas)
+      parameters: [{ name: unread, in: query, schema: { type: boolean } }]
+      responses: { '200': { description: OK } }
+  /notifications/{id}/read:
+    patch:
+      tags: [Notificaciones]
+      summary: Marcar como leída
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/NotFound' } }
+  /notifications/read-all:
+    patch: { tags: [Notificaciones], summary: Marcar todas como leídas, responses: { '200': { description: OK } } }
+
+  /dashboard:
+    get:
+      tags: [Administración]
+      summary: Métricas del negocio (admin, cacheadas)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              example:
+                data:
+                  today: { orders: 12, cancelled: 1, awaiting_payment: 2, revenue: '154.50', avg_ticket: '17.17' }
+                  today_by_status: { entregado: 7, en_camino: 1, pendiente: 2 }
+                  last_7_days: [{ day: '2026-12-09', orders: 12, revenue: '154.50' }]
+                  times_last_7_days: { kitchen_minutes: 18.5, delivery_minutes: 19.0, paid_to_delivered_minutes: 45.2 }
+                  top_products_30_days: [{ product_id: 1, name: Margarita, units: 40, revenue: '340.00' }]
+                  payments_30_days: [{ method: tarjeta, payments: 30, amount: '510.00' }]
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /users:
+    get: { tags: [Administración], summary: Usuarios del negocio (admin), responses: { '200': { description: OK } } }
+    post: { tags: [Administración], summary: Crear usuario del personal (admin), responses: { '201': { description: Creado } } }
