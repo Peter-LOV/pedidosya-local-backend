@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Tenant\RegisterTenantRequest;
+use App\Http\Requests\Tenant\UpdateTenantRequest;
 use App\Http\Resources\TenantResource;
 use App\Http\Resources\UserResource;
 use App\Models\Tenant;
@@ -58,6 +59,29 @@ class TenantController extends Controller
     public function show(): TenantResource
     {
         return new TenantResource(Tenancy::current());
+    }
+
+    /**
+     * PATCH /api/v1/tenant  (RF-01.4, solo admin)
+     * Los settings se FUSIONAN con los existentes (no hace falta reenviarlos todos).
+     */
+    public function update(UpdateTenantRequest $request): TenantResource
+    {
+        $tenant = Tenancy::current();
+        $data = $request->validated();
+
+        if (array_key_exists('settings', $data)) {
+            $data['settings'] = array_replace_recursive($tenant->settings ?? [], $data['settings']);
+
+            // Las listas se reemplazan completas (array_replace_recursive las mezclaría por índice)
+            if (isset($request->validated()['settings']['delivery_zone']['neighborhoods'])) {
+                $data['settings']['delivery_zone']['neighborhoods'] = $request->validated()['settings']['delivery_zone']['neighborhoods'];
+            }
+        }
+
+        $tenant->update($data); // Tenant::booted() invalida la caché del negocio
+
+        return new TenantResource($tenant->refresh());
     }
 
     private function uniqueSlug(string $base): string
