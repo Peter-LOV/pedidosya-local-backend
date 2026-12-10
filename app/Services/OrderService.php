@@ -8,6 +8,7 @@ use App\Models\Order;
 use App\Models\OrderStatusHistory;
 use App\Models\Product;
 use App\Models\User;
+use App\Support\Tenancy;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -22,7 +23,9 @@ use Illuminate\Validation\ValidationException;
  *  3. calcula totales en centavos (sin errores de coma flotante),
  *  4. guarda pedido + ítems (snapshot de nombre y precio) + historial,
  *  5. descuenta el stock de los productos que lo controlan.
- * Si algo falla, todo se revierte.
+ * Si algo falla, todo se revierte (ROLLBACK de PostgreSQL).
+ *
+ * El pedido nace "pendiente" (de pago). El cobro lo hace PaymentService.
  */
 class OrderService
 {
@@ -31,7 +34,15 @@ class OrderService
      */
     public function create(User $customer, array $data): Order
     {
-        $order = DB::transaction(function () use ($customer, $data) {
+        $tenant = Tenancy::current();
+
+        if (! $tenant->isOpen()) {
+            throw ValidationException::withMessages([
+                'tenant' => 'El negocio está cerrado en este momento y no recibe pedidos.',
+            ]);
+        }
+
+        $order = DB::transaction(function () use ($customer, $data, $tenant) {
             $address = Address::query()
                 ->where('user_id', $customer->id)
                 ->findOrFail($data['address_id']);
@@ -60,7 +71,8 @@ class OrderService
                 $prepared[] = [$product, $line, $unitCents, $lineCents];
             }
 
-            $feeCents = $this->toCents(config('orders.delivery_fee', 0));
+            // Costo de envío del negocio (settings JSONB) o el global de config/orders.php
+            $feeCents = $this->toCents($tenant->deliveryFee());
 
             $order = Order::create([
                 'tenant_id' => $customer->tenant_id,
@@ -104,6 +116,8 @@ class OrderService
             return $order;
         });
 
+        DashboardService::flush($order->tenant_id);
+
         Log::info('order.created', [
             'tenant_id' => $order->tenant_id,
             'order_id' => $order->id,
@@ -112,7 +126,7 @@ class OrderService
             'total' => $order->total,
         ]);
 
-        return $order->load(['customer:id,name,email', 'items', 'histories.user:id,name']);
+        return $order->load(['customer:id,name,email', 'items', 'histories.user:id,name', 'activePayment']);
     }
 
     /**

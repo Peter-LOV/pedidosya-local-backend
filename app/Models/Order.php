@@ -3,11 +3,13 @@
 namespace App\Models;
 
 use App\Enums\OrderStatus;
+use App\Enums\PaymentStatus;
 use App\Traits\BelongsToTenant;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Order extends Model
 {
@@ -33,6 +35,7 @@ class Order extends Model
         'subtotal' => 'decimal:2',
         'delivery_fee' => 'decimal:2',
         'total' => 'decimal:2',
+        'paid_at' => 'datetime',
         'confirmed_at' => 'datetime',
         'preparing_at' => 'datetime',
         'ready_at' => 'datetime',
@@ -68,12 +71,28 @@ class Order extends Model
         return $this->hasMany(OrderStatusHistory::class)->orderBy('id');
     }
 
+    public function payments(): HasMany
+    {
+        return $this->hasMany(Payment::class)->orderBy('id');
+    }
+
+    /** Pago vigente (aprobado o en reembolso): como máximo uno por pedido. */
+    public function activePayment(): HasOne
+    {
+        return $this->hasOne(Payment::class)->whereIn('status', [
+            PaymentStatus::Procesando->value,
+            PaymentStatus::Aprobado->value,
+            PaymentStatus::ReembolsoPendiente->value,
+            PaymentStatus::Reembolsado->value,
+        ]);
+    }
+
     /* ---------------- Visibilidad por rol (RF-04.3) ---------------- */
 
     /**
      * Restringe la consulta a los pedidos que el usuario puede ver:
      *  - cliente     → solo los suyos
-     *  - cocina      → pendiente / confirmado / en preparación
+     *  - cocina      → pagado / confirmado / en preparación (lo no pagado no entra a cocina)
      *  - repartidor  → listo (pool sin asignar) + los en camino asignados a él
      *  - admin       → todos los del tenant
      */
@@ -85,7 +104,7 @@ class Order extends Model
             User::ROLE_CLIENTE => $query->where('orders.user_id', $user->id),
 
             User::ROLE_COCINA => $query->whereIn('orders.status', [
-                OrderStatus::Pendiente->value,
+                OrderStatus::Pagado->value,
                 OrderStatus::Confirmado->value,
                 OrderStatus::EnPreparacion->value,
             ]),

@@ -34,7 +34,7 @@ class OrderController extends Controller
 
         $query = Order::query()
             ->visibleTo($user)
-            ->with('customer:id,name,email')   // evita N+1
+            ->with(['customer:id,name,email', 'activePayment'])   // evita N+1 (RNF-03.3)
             ->withCount('items')
             ->when($request->query('status'), fn ($q, $status) => $q->where('orders.status', $status));
 
@@ -54,7 +54,7 @@ class OrderController extends Controller
     {
         $model = Order::query()
             ->visibleTo($request->user())
-            ->with(['customer:id,name,email', 'items', 'histories.user:id,name'])
+            ->with(['customer:id,name,email', 'items', 'histories.user:id,name', 'activePayment'])
             ->findOrFail($order);
 
         return new OrderResource($model);

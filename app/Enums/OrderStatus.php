@@ -3,16 +3,22 @@
 namespace App\Enums;
 
 /**
- * Estados del pedido.
+ * Estados del pedido (máquina de estados del caso práctico).
  *
- * pendiente → confirmado → en_preparacion → listo → en_camino → entregado
- *      └──────────────── cancelado (antes de entregado) ────────────────┘
+ *   pendiente → pagado → confirmado → en_preparacion → listo → en_camino → entregado
+ *       └──────────────── cancelado (desde cualquier estado previo a entregado) ───────┘
  *
- * Las reglas de transición viven en App\Services\OrderStateMachine (Sprint 5).
+ * Equivalencia con el diagrama de clase:
+ *   Pendiente  = solicitud recibida            Procesando = confirmado / en_preparacion / listo
+ *   Pagado     = transacción validada          Enviado    = en_camino (→ entregado)
+ *   Cancelado  = anulación controlada (repone stock y reembolsa el pago)
+ *
+ * Las reglas de transición viven en App\Services\OrderStateMachine.
  */
 enum OrderStatus: string
 {
     case Pendiente = 'pendiente';
+    case Pagado = 'pagado';
     case Confirmado = 'confirmado';
     case EnPreparacion = 'en_preparacion';
     case Listo = 'listo';
@@ -23,7 +29,8 @@ enum OrderStatus: string
     public function label(): string
     {
         return match ($this) {
-            self::Pendiente => 'Pendiente',
+            self::Pendiente => 'Pendiente de pago',
+            self::Pagado => 'Pagado',
             self::Confirmado => 'Confirmado',
             self::EnPreparacion => 'En preparación',
             self::Listo => 'Listo',
@@ -37,6 +44,12 @@ enum OrderStatus: string
     public function isFinal(): bool
     {
         return $this === self::Entregado || $this === self::Cancelado;
+    }
+
+    /** ¿El cliente ya pagó? (estados posteriores al pago, excepto cancelado) */
+    public function isPaid(): bool
+    {
+        return ! in_array($this, [self::Pendiente, self::Cancelado], true);
     }
 
     /** @return string[] */
