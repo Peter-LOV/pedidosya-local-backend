@@ -28,6 +28,14 @@ return Application::configure(basePath: dirname(__DIR__))
             TenantMiddleware::class,
         ]);
 
+        /*
+         * Sprint 7: la API vive detrás de Nginx (contenedor frontend). Se confía en
+         * sus cabeceras X-Forwarded-* para conocer la IP real del cliente (rate
+         * limiting por usuario y logs) y el esquema/host originales. Es seguro
+         * porque PHP-FPM no publica puertos: solo Nginx puede hablar con él.
+         */
+        $middleware->trustProxies(at: '*');
+
         // Alias para RBAC:  ->middleware('role:admin,cocina')
         $middleware->alias([
             'role' => RoleMiddleware::class,
