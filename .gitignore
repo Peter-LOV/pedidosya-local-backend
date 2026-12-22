@@ -1,6 +1,8 @@
 *.log
 .DS_Store
 .env
+.env.*
+!.env.example
 .env.backup
 .env.production
 .phpactor.json
@@ -33,3 +35,8 @@ INSTRUCCIONES_SPRINT2.md
 INSTRUCCIONES_SPRINT4.md
 
 INSTRUCCIONES_SPRINT5.md
+
+# Sprint 7: frontend (dependencias y compilado) y salidas de verificación
+/frontend/node_modules
+/frontend/dist
+/evidencias

@@ -19,6 +19,10 @@
     </source>
     <php>
         <server name="APP_ENV" value="testing"/>
+        <!-- Claves SOLO de prueba (Sprint 7): la etapa "test" del Dockerfile arranca
+             con APP_KEY/JWT_SECRET vacíos; no protegen nada real. -->
+        <server name="APP_KEY" value="base64:WXPSMGhSNRNSmJCVu7QIbFHetu9EWQelcwcjsXBRXnI="/>
+        <server name="JWT_SECRET" value="90a78b2d4f2e49df5b6085f47867724fc7b224eb944a42352501d2cb261a2ccb"/>
         <server name="APP_MAINTENANCE_DRIVER" value="file"/>
         <server name="BCRYPT_ROUNDS" value="4"/>
         <server name="BROADCAST_CONNECTION" value="null"/>
