@@ -1,0 +1,278 @@
+# =====================================================================
+# PedidosYa Local — orquestación endurecida (Sprint 7)
+#
+#   Copy-Item .env.example .env        (o: cp .env.example .env)
+#   docker compose up -d --build
+#
+#   Interfaz web + API:  http://localhost:8080
+#   Swagger:             http://localhost:8080/docs
+#
+# Único puerto publicado: el del frontend (Nginx sin root). PostgreSQL y Redis
+# NO tienen "ports": solo "expose" dentro de la red interna "backend".
+#
+#            Host :8080
+#                │
+#   ┌────────── edge (bridge) ──────────┐
+#   │  frontend (nginx) ──FastCGI──► app │
+#   └────────────────────────────────┬──┘
+#   ┌──────── backend (bridge, internal: sin salida a Internet) ───────┐
+#   │  app · queue · scheduler ──► postgres:5432 · redis:6379           │
+#   └───────────────────────────────────────────────────────────────────┘
+# =====================================================================
+name: pedidosya-local
+
+# ---------- Bloques reutilizables ----------
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging: *logging
+
+# Contenedores de la aplicación Laravel (misma imagen, distinto rol)
+x-php: &php
+  <<: *hardening
+  build:
+    context: .
+    target: runtime
+  image: pedidosya-local-api:sprint7
+  env_file:
+    - .env
+  cap_drop:
+    - ALL
+  volumes:
+    - app_storage:/var/www/html/storage
+  networks:
+    - backend
+
+services:
+  # -------------------------------------------------------------------
+  # Frontend React servido por Nginx sin root: ÚNICO punto de entrada
+  # -------------------------------------------------------------------
+  frontend:
+    <<: *hardening
+    build:
+      context: ./frontend
+    image: pedidosya-local-frontend:sprint7
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    cap_drop:
+      - ALL
+    networks:
+      - edge
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 64M
+
+  # -------------------------------------------------------------------
+  # API Laravel (PHP-FPM, usuario appuser). Migra, siembra y hace warm-up.
+  # -------------------------------------------------------------------
+  app:
+    <<: *php
+    environment:
+      CONTAINER_ROLE: app
+    expose:
+      - "9000"
+    networks:
+      - backend
+      - edge
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # Petición real a Laravel (GET /api/v1/health) por FastCGI, sin pasar por Nginx.
+      # env -i: cgi-fcgi envía TODO el entorno como parámetros FastCGI; con
+      # entorno vacío la petición es pequeña y predecible. REMOTE_ADDR es
+      # obligatorio porque trustProxies valida la IP del cliente.
+      test:
+        - CMD-SHELL
+        - >-
+          env -i REMOTE_ADDR=127.0.0.1
+          SCRIPT_NAME=/index.php
+          SCRIPT_FILENAME=/var/www/html/public/index.php
+          REQUEST_METHOD=GET REQUEST_URI=/api/v1/health QUERY_STRING=
+          cgi-fcgi -bind -connect 127.0.0.1:9000 | grep -q '"status":"ok"' || exit 1
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 512M
+
+  # -------------------------------------------------------------------
+  # Worker de colas: notificaciones, facturas y reembolsos (Redis)
+  # -------------------------------------------------------------------
+  queue:
+    <<: *php
+    environment:
+      CONTAINER_ROLE: queue
+    command:
+      - php
+      - artisan
+      - queue:work
+      - redis
+      - --queue=payments,notifications,invoices,default
+      - --tries=3
+      - --backoff=5
+      - --sleep=2
+      - --max-time=3600
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      app:
+        condition: service_healthy   # migraciones y secretos listos
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f 'artisan queue:work' > /dev/null || exit 1"]
+      interval: 20s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+
+  # -------------------------------------------------------------------
+  # Scheduler: orders:expire-unpaid cada 5 minutos
+  # -------------------------------------------------------------------
+  scheduler:
+    <<: *php
+    environment:
+      CONTAINER_ROLE: scheduler
+    command: ["php", "artisan", "schedule:work"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f 'artisan schedule:work' > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+
+  # -------------------------------------------------------------------
+  # PostgreSQL 16: SIN "ports" → inaccesible desde el host
+  # -------------------------------------------------------------------
+  postgres:
+    <<: *hardening
+    build:
+      context: ./docker/postgres
+    image: pedidosya-local-postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_ROOT_PASSWORD:?Falta DB_ROOT_PASSWORD - copia .env.example a .env}
+      POSTGRES_DB: postgres
+      APP_DB_USER: ${DB_USERNAME:?Falta DB_USERNAME - copia .env.example a .env}
+      APP_DB_PASSWORD: ${DB_PASSWORD:?Falta DB_PASSWORD - copia .env.example a .env}
+      APP_DB_NAME: ${DB_DATABASE:?Falta DB_DATABASE - copia .env.example a .env}
+      TZ: America/Guayaquil
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "log_min_duration_statement=250"]
+    expose:
+      - "5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      # Por TCP: durante la inicialización PostgreSQL solo escucha por socket,
+      # así "healthy" significa que el rol y las bases ya fueron creados.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${APP_DB_USER}\" -d \"$${APP_DB_NAME}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 512M
+
+  # -------------------------------------------------------------------
+  # Redis 7 (colas y caché): SIN "ports", persistencia AOF
+  # -------------------------------------------------------------------
+  redis:
+    <<: *hardening
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    expose:
+      - "6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 128M
+
+  # -------------------------------------------------------------------
+  # Pruebas automáticas (solo bajo demanda, no se levanta con "up"):
+  #   docker compose --profile test run --rm tests
+  # -------------------------------------------------------------------
+  tests:
+    build:
+      context: .
+      target: test
+    image: pedidosya-local-api:test
+    profiles: ["test"]
+    env_file:
+      - .env
+    networks:
+      - backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+networks:
+  # Red de entrada: frontend ↔ API
+  edge:
+    driver: bridge
+  # Red privada de datos: sin salida a Internet ni puertos hacia el host
+  backend:
+    driver: bridge
+    internal: true
+
+volumes:
+  pg_data:        # Tenants, pedidos, ítems… sobreviven a "down" / recreación
+  redis_data:     # Colas y caché (AOF)
+  app_storage:    # Facturas y secretos autogenerados (APP_KEY, JWT_SECRET)
